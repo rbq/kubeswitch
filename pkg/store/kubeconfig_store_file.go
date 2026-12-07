@@ -93,7 +93,16 @@ func (s *FilesystemStore) searchDirectory(
 	defer wg.Done()
 
 	if err := godirwalk.Walk(searchPath, &godirwalk.Options{
-		Callback: func(osPathname string, _ *godirwalk.Dirent) error {
+		Callback: func(osPathname string, dirent *godirwalk.Dirent) error {
+			// The callback runs before the walker follows links. Skip dangling
+			// links before they can abort traversal or be emitted as kubeconfigs.
+			if dirent.IsSymlink() {
+				if _, err := os.Stat(osPathname); os.IsNotExist(err) {
+					return godirwalk.SkipThis
+				} else if err != nil {
+					return err
+				}
+			}
 			fileName := filepath.Base(osPathname)
 			matched, err := filepath.Match(s.KubeconfigName, fileName)
 			if err != nil {
