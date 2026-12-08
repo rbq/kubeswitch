@@ -11,8 +11,7 @@ Please see below how discovered DOKS clusters are shown in the selection menu:
 
 # Existing `doctl` users
 
-`Kubeswitch` aims to "just work" for existing `doctl` users, hence there is no setup to be done. Just fire-up `kubeswitch` and see the discovered DOKS clusters.
-That's being done by parsing the `doctl` created `config.yaml` containing all required information such as the access tokens for each context/account.
+Without a `SwitchConfig`, kubeswitch automatically adds the DigitalOcean store using the `doctl` configuration. If you use a `SwitchConfig`, add a `digitalocean` store explicitly (see [the example below](#further-configuration)).
 
 **There is one caveat**: the configured access tokens have the [correct scopes](#required-api-access-token-scopes).
 

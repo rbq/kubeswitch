@@ -1,10 +1,12 @@
 # Configure Kubeconfig stores
 
 `kubeswitch` can recursively search over multiple directories, files and Kubeconfig stores.
-If you neither provide a flag or a `SwitchConfig` file, it will default to the file `~/.kube/config`.
 
-The `SwitchConfig` file is expected to be in the default location
-on the local filesystem at `~/.kube/switch-config.yaml` or set via flag `--config-path`.
+Kubeswitch looks for `SwitchConfig` at `~/.kube/switch-config.yaml` by default. Use `--config-path` to select a different file.
+
+- **Without a `SwitchConfig`**, kubeswitch searches `~/.kube/config` if it exists and adds paths from `KUBECONFIG`. A non-empty `--kubeconfig-path` replaces the `~/.kube/config` fallback. When there is a kubeconfig path to search, kubeswitch also adds the DigitalOcean store if a `doctl` configuration is available.
+- **With a `SwitchConfig`**, kubeswitch searches only the stores listed in `kubeconfigStores` and any path explicitly supplied with `--kubeconfig-path`. It does not automatically add `~/.kube/config`, paths from `KUBECONFIG`, or the DigitalOcean store. If neither a store nor a path is specified, kubeswitch reports an error.
+
 Example config files can be found [here](../resources/demo-config-files) but also in
 the documentation for each store (see below).
 
@@ -17,9 +19,21 @@ Please check the documentation for each kubeconfig store on how to use it
 Please note that, to search over **multiple** directories and kubeconfig stores,
 you need to use the `SwitchConfig` file.
 
-Also, if you do not have a default `~/.kube/config` file, kubeswitch will fail
-with `Error: you need to point kubeswitch to a kubeconfig file`, so you need
-to specify in the `SwitchConfig` file where to look.
+### Keep searching the default kubeconfig
+
+If you already use a `SwitchConfig` and want to keep searching `~/.kube/config`, add it as a filesystem store. List any paths previously supplied via `KUBECONFIG` explicitly as well. To keep discovering DigitalOcean clusters, add a `digitalocean` store.
+
+```yaml
+kind: SwitchConfig
+version: v1alpha1
+kubeconfigStores:
+  - kind: filesystem
+    showPrefix: false
+    paths:
+      - ~/.kube/config
+```
+
+These rules apply to context discovery. They do not change how `kubectl` or commands such as `switch namespace` select the active kubeconfig.
 
 ## General Store configuration
 

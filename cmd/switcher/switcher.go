@@ -152,7 +152,7 @@ func setCommonFlags(command *cobra.Command) {
 	command.Flags().StringVar(
 		&kubeconfigPath,
 		"kubeconfig-path",
-		defaultKubeconfigPath,
+		"",
 		"path to be recursively searched for kubeconfigs. Can be a file or a directory on the local filesystem or a path in Vault.")
 	command.Flags().StringVar(
 		&stateDirectory,
@@ -171,7 +171,8 @@ func initialize() ([]storetypes.KubeconfigStore, *types.Config, error) {
 		return nil, nil, fmt.Errorf("failed to read switch config file: %v", err)
 	}
 
-	if config != nil {
+	hasSwitchConfig := config != nil
+	if hasSwitchConfig {
 		if errList := validation.ValidateConfig(config); len(errList) > 0 {
 			return nil, nil, fmt.Errorf("the switch configuration file contains errors: %s", errList.ToAggregate().Error())
 		}
@@ -185,12 +186,15 @@ func initialize() ([]storetypes.KubeconfigStore, *types.Config, error) {
 		}
 	}
 
-	storeFromFlags := getStoreFromFlagAndEnv(config)
+	storeFromFlags := getStoreFromFlagAndEnv(config, !hasSwitchConfig)
 	if storeFromFlags != nil {
 		config.KubeconfigStores = append(config.KubeconfigStores, *storeFromFlags)
 	}
 
 	if len(config.KubeconfigStores) == 0 {
+		if hasSwitchConfig {
+			return nil, nil, fmt.Errorf("no kubeconfig sources in switch configuration: configure a kubeconfig store or set --kubeconfig-path")
+		}
 		return nil, nil, fmt.Errorf("you need to point kubeswitch to a kubeconfig file. This can be done by setting the environment variable KUBECONFIG, setting the flag --kubeconfig-path, having a default kubeconfig file at ~/.kube/config or providing a switch configuration file")
 	}
 
@@ -357,7 +361,7 @@ func initialize() ([]storetypes.KubeconfigStore, *types.Config, error) {
 
 	// the Digital Ocean store is enabled by default for a seamless experience for `doctl` users (automatically discovers the `doctl` config file with stored credentials)
 	// this is optional, so don't care about errors
-	if !digitalOceanStoreAddedViaConfig {
+	if !hasSwitchConfig && !digitalOceanStoreAddedViaConfig {
 		doStore, _ := store.NewDigitalOceanStore(types.KubeconfigStore{
 			ID:   ptr.To("doDefaultStore"),
 			Kind: types.StoreKindDigitalOcean,
@@ -382,27 +386,27 @@ func initialize() ([]storetypes.KubeconfigStore, *types.Config, error) {
 	return stores, config, nil
 }
 
-// getStoreFromFlagAndEnv translates the kubeconfig flag --kubeconfig-path & environment variable KUBECONFIG into a
-// dedicated store in addition to the stores configured in the switch-config.yaml.
-// This way, it is "just another store" -> does not need special handling
-func getStoreFromFlagAndEnv(config *types.Config) *types.KubeconfigStore {
+// getStoreFromFlagAndEnv combines the explicit flag path with automatic paths
+// when no SwitchConfig was loaded.
+func getStoreFromFlagAndEnv(config *types.Config, discoverDefaults bool) *types.KubeconfigStore {
 	var paths []string
 
-	pathFromFlag := getKubeconfigPathFromFlag()
-	if len(pathFromFlag) > 0 {
-		logrus.Debugf("Using kubeconfig path from flag %s", pathFromFlag)
-		paths = append(paths, pathFromFlag)
+	if path := util.ExpandEnv(kubeconfigPath); path != "" {
+		logrus.Debugf("Using kubeconfig path from flag %s", path)
+		paths = append(paths, path)
+	} else if discoverDefaults && kubeconfigPath == "" {
+		if path := existingDefaultKubeconfigPath(); path != "" {
+			paths = append(paths, path)
+		}
 	}
 
-	kubeconfigPathFromEnv := os.Getenv("KUBECONFIG")
-
-	pathsFromEnv := strings.Split(kubeconfigPathFromEnv, linuxEnvKubeconfigSeperator)
-
-	for _, path := range pathsFromEnv {
-		if !isDuplicatePath(config.KubeconfigStores, path) && !strings.HasSuffix(path, ".tmp") && path != "" {
-			// the KUBECONFIG env sets a unique, non kubeswitch set, env variable to a kubeconfig.
-			paths = append(paths, util.ExpandEnv(path))
-			logrus.Debugf("Adding kubeconfig path from KUBECONFIG env %s", kubeconfigPathFromEnv)
+	if discoverDefaults {
+		kubeconfigPathFromEnv := os.Getenv("KUBECONFIG")
+		for _, path := range strings.Split(kubeconfigPathFromEnv, linuxEnvKubeconfigSeperator) {
+			if !isDuplicatePath(config.KubeconfigStores, path) && !strings.HasSuffix(path, ".tmp") && path != "" {
+				paths = append(paths, util.ExpandEnv(path))
+				logrus.Debugf("Adding kubeconfig path from KUBECONFIG env %s", path)
+			}
 		}
 	}
 
@@ -419,26 +423,22 @@ func getStoreFromFlagAndEnv(config *types.Config) *types.KubeconfigStore {
 	}
 }
 
-// getKubeconfigPathFromFlag gets the kubeconfig path configured in the flag --kubeconfig-path
-// does not add the path in case the configured path does not exist
-// this is to not require a kubeconfig file in the default location
+// getKubeconfigPathFromFlag is used by commands that work with the active
+// kubeconfig rather than discovering contexts through stores.
 func getKubeconfigPathFromFlag() string {
-	if len(kubeconfigPath) == 0 {
+	path := strings.ReplaceAll(kubeconfigPath, "~", "$HOME")
+	if path == "" || path == defaultKubeconfigPath {
+		return existingDefaultKubeconfigPath()
+	}
+	return os.ExpandEnv(path)
+}
+
+func existingDefaultKubeconfigPath() string {
+	path := os.ExpandEnv(defaultKubeconfigPath)
+	if _, err := os.Stat(path); err != nil {
 		return ""
 	}
-
-	kubeconfigPath = strings.ReplaceAll(kubeconfigPath, "~", "$HOME")
-	if kubeconfigPath == defaultKubeconfigPath {
-		// do not return, if the kubeconfig under the default kubeconfig path does not exist
-		if _, err := os.Stat(os.ExpandEnv(defaultKubeconfigPath)); err != nil {
-			return ""
-		}
-		// the kubeconfig under the default path exists -> return it.
-		return os.ExpandEnv(defaultKubeconfigPath)
-	}
-
-	// the flag sets a non-default kubeconfig path
-	return os.ExpandEnv(kubeconfigPath)
+	return path
 }
 
 // isDuplicatePath searches through all kubeconfig stores in the switch-config.yaml and checks if the
